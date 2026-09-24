@@ -251,6 +251,40 @@ client.on("messageCreate", async (message) => {
 
     if (!isDM && !isMentioned && !saysWakeWord) return;
 
+    // Owner-only: list every server the bot is currently in. Checked before
+    // the DM/mention/wakeword content matters — works via DM or in a server.
+    const isVerifiedOwnerMsg =
+      !!config.ownerDiscordId && message.author.id === config.ownerDiscordId;
+    if (
+      isVerifiedOwnerMsg &&
+      /\b(server|servers|guild|guilds)\s*(list)?\b/i.test(content) &&
+      /\b(list|which|what|show|see)\b/i.test(content)
+    ) {
+      const guilds = [...client.guilds.cache.values()];
+      const lines = guilds
+        .sort((a, b) => b.memberCount - a.memberCount)
+        .map((g, i) => `${i + 1}. **${g.name}** — ${g.memberCount} members`);
+      const header = `I'm in **${guilds.length}** server${guilds.length === 1 ? "" : "s"}:\n`;
+      const body = lines.join("\n");
+      // Discord caps messages at 2000 chars — split if the list is long
+      const full = header + body;
+      if (full.length <= 2000) {
+        await message.reply(full);
+      } else {
+        await message.reply(header);
+        let chunk = "";
+        for (const line of lines) {
+          if ((chunk + line + "\n").length > 1900) {
+            await message.channel.send(chunk);
+            chunk = "";
+          }
+          chunk += line + "\n";
+        }
+        if (chunk) await message.channel.send(chunk);
+      }
+      return;
+    }
+
     // Cooldown check
     const now = Date.now();
     const last = lastReplyAt.get(message.author.id) || 0;
@@ -383,6 +417,12 @@ client.on("messageCreate", async (message) => {
 
 client.once("ready", () => {
   console.log(`${config.botName} is online as ${client.user.tag}`);
+
+  console.log(`${config.botName} is in ${client.guilds.cache.size} server(s):`);
+  client.guilds.cache.forEach((guild) => {
+    console.log(`- ${guild.name} (ID: ${guild.id}, ${guild.memberCount} members)`);
+  });
+
   client.user.setPresence({
     status: "online",
     activities: [
