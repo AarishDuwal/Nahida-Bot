@@ -15,4 +15,37 @@ module.exports = {
   matchThreshold: 0.6,
   // Cooldown (ms) so the bot doesn't spam-reply to rapid messages from same user
   userCooldownMs: 1500,
+
+  // Playful teasing for people who spam the bot or repeat the same question
+  // (see annoy.js). Set enabled to false to turn it off completely.
+  rageBait: {
+    enabled: true,
+    windowMs: 60000,   // how far back to look (60s)
+    maxMessages: 5,    // more than this many messages inside the window = teased
+    maxRepeats: 3,     // same message this many times in a row = teased
+    exemptOwner: false, // true = never tease the owner (false lets you test it)
+    gifChance: 0.3,    // 30% chance of a follow-up reaction GIF
+    reactChance: 0.4,  // 40% chance of an emoji reaction on their message (needs Add Reactions permission)
+    typingDelay: true, // show "typing..." for a few seconds before teasing (from level 1)
+    aiChance: 0.7,     // chance the tease is written by the AI so it matches what they said
+    aiMaxLevel: 2,     // only use the AI for the first few levels (saves your free AI quota)
+  },
+
+  // Fun extras (see banter.js)
+  fun: {
+    banter: true,     // argue back playfully when someone disagrees with / jabs at Nahida
+    clapback: true,   // get angry and insult back (silly, non-vulgar) when someone insults Nahida
+    clapbackGifChance: 0.4, // chance of an angry GIF after a clapback (needs KLIPY_API_KEY)
+    jokeChance: 0.3,  // chance that a normal AI reply also includes a quick joke or pun
+    typoTeaseChance: 0.5, // chance Nahida teases an obvious spelling mistake in a message
+    // Jump into arguments between OTHER users with a joke (popcorn, scoreboard...)
+    interject: {
+      enabled: true,
+      windowMs: 90000,        // look at the last 90 seconds of a channel
+      minMessages: 6,         // at least this many messages in that window
+      minArgueHits: 2,        // at least this many of them must sound like arguing
+      cooldownMs: 900000,     // max one interruption per channel every 15 minutes
+      chance: 0.8,            // 80% chance when everything above is true
+    },
+  },
 };

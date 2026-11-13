@@ -8,6 +8,17 @@ const config = require("./config");
 const qaPairs = require("./responses");
 const { generateReply } = require("./ai");
 const { searchGif } = require("./gifs");
+const { checkAnnoyance } = require("./annoy");
+const {
+  BANTER_REGEX,
+  INSULT_REGEX,
+  SLUR_REGEX,
+  IDENTITY_INSULT_REGEX,
+  trackForArgument,
+  typoTeaseLine,
+  clapbackLine,
+  scoldLine,
+} = require("./banter");
 
 // Search terms to pull a joke/funny reaction GIF from Klipy when Nahida
 // decides to reply with a GIF instead of text
@@ -171,6 +182,7 @@ function triggerScore(message, trigger) {
 function findQAMatch(content) {
   let best = null;
   let bestScore = -1;
+  let bestTrigger = null;
 
   for (const qa of qaPairs) {
     for (const trigger of qa.triggers) {
@@ -178,11 +190,21 @@ function findQAMatch(content) {
       if (score > bestScore) {
         bestScore = score;
         best = qa;
+        bestTrigger = trigger;
       }
     }
   }
 
-  return bestScore >= 0 ? best : null;
+  if (bestScore < 0) return null;
+
+  // Did this match only work thanks to typo-tolerance? (a distinctive word of the
+  // trigger isn't spelled exactly as written, and the phrase isn't there verbatim)
+  const msgWords = new Set(normalize(content).split(" "));
+  const typo =
+    !normalize(content).includes(normalize(bestTrigger)) &&
+    contentWords(bestTrigger).some((kw) => !msgWords.has(kw));
+
+  return { ...best, _typo: typo };
 }
 
 // --- General built-in smalltalk / utility answers ---------------------------
@@ -249,7 +271,18 @@ client.on("messageCreate", async (message) => {
     const wakeWordRegex = new RegExp(`\\b${config.wakeWord}\\b`, "i");
     const saysWakeWord = wakeWordRegex.test(firstFewWords);
 
-    if (!isDM && !isMentioned && !saysWakeWord) return;
+    if (!isDM && !isMentioned && !saysWakeWord) {
+      // Not talking to Nahida. But if two people are arguing with each other,
+      // she may drop in with a joke (see banter.js, config.fun.interject).
+      const joke = trackForArgument(
+        message.channel.id,
+        message.author.id,
+        message.member?.displayName || message.author.username,
+        content
+      );
+      if (joke) await message.channel.send(joke);
+      return;
+    }
 
     // Owner-only: list every server the bot is currently in. Checked before
     // the DM/mention/wakeword content matters — works via DM or in a server.
@@ -304,6 +337,51 @@ client.on("messageCreate", async (message) => {
       })
       .trim();
 
+    // 0. Annoyance check: if someone is spamming or repeating the same
+    // message, tease them instead of answering (see annoy.js, config.rageBait)
+    const annoyed = checkAnnoyance(
+      message.author.id,
+      cleaned,
+      isVerifiedOwnerMsg,
+      message.member?.displayName || message.author.username
+    );
+    if (annoyed) {
+      if (annoyed.ignore) return;
+
+      // Early on, let the AI write the tease so it actually fits what they said
+      // (e.g. they ask "why?" -> "because you're spamming"). Falls back to the
+      // ready-made line if the AI is unavailable.
+      let teaseText = annoyed.line;
+      const useAi =
+        !annoyed.contextual &&
+        annoyed.level <= (config.rageBait.aiMaxLevel ?? 2) &&
+        Math.random() < (config.rageBait.aiChance ?? 0);
+      if (useAi) {
+        try {
+          await message.channel.sendTyping().catch(() => {});
+          teaseText = await generateReply(
+            message.channel.id,
+            cleaned,
+            message.author.id,
+            "tease",
+            { situation: annoyed.situation }
+          );
+        } catch (e) {
+          console.error("Tease AI failed, using ready-made line:", e.message);
+        }
+      } else if (annoyed.delayMs) {
+        await message.channel.sendTyping().catch(() => {});
+        await new Promise((r) => setTimeout(r, annoyed.delayMs));
+      }
+      if (annoyed.react) await message.react(annoyed.react).catch(() => {}); // ignored if no permission
+      await message.reply(teaseText);
+      if (annoyed.gifQuery) {
+        const gifUrl = await searchGif(annoyed.gifQuery);
+        if (gifUrl) await message.channel.send(gifUrl);
+      }
+      return;
+    }
+
     // 1. Check custom Q&A pairs first
     const qaMatch = findQAMatch(cleaned);
     if (qaMatch) {
@@ -311,7 +389,12 @@ client.on("messageCreate", async (message) => {
         await message.reply(`My owner is **${config.ownerName}**. All credit (and blame) goes to them 😄`);
         return;
       }
-      await message.reply(qaMatch.answer);
+      // If they misspelled the question, tease them first (sometimes)
+      const typoPrefix =
+        qaMatch._typo && Math.random() < (config.fun?.typoTeaseChance ?? 0)
+          ? typoTeaseLine() + "\n"
+          : "";
+      await message.reply(typoPrefix + qaMatch.answer);
       return;
     }
 
@@ -387,10 +470,54 @@ client.on("messageCreate", async (message) => {
 
     // 5. Fallback: ask the AI for a real, context-aware reply
     if (isDM || isMentioned || saysWakeWord) {
+      // Insulted directly? (ignore it if the message also tags someone else,
+      // since then the insult is probably meant for them)
+      const mentionsOthers = [...(message.mentions?.users?.values?.() ?? [])].some(
+        (u) => u.id !== client.user?.id
+      );
+      const displayName = message.member?.displayName || message.author.username;
+      const scoldOn = !!config.fun?.clapback;
+      const isSlur = scoldOn && SLUR_REGEX.test(cleaned);
+      const isIdentityInsult =
+        scoldOn && !isSlur && !mentionsOthers && IDENTITY_INSULT_REGEX.test(cleaned);
+      const insulted =
+        scoldOn && !isSlur && !isIdentityInsult && !mentionsOthers && INSULT_REGEX.test(cleaned);
+
+      // Hateful slur, or an identity used as an insult: scold with a ready-made
+      // line and skip the AI entirely (so the word is never echoed, the AI can't
+      // answer "I can't help with that", and nothing is saved to chat history).
+      if (isSlur || isIdentityInsult) {
+        await message.reply(scoldLine(isSlur ? "slur" : "identity", displayName));
+        return;
+      }
+
       try {
         await message.channel.sendTyping();
-        const aiReply = await generateReply(message.channel.id, cleaned, message.author.id);
+        // Insulted -> get angry and clap back. Challenged -> argue back playfully.
+        // Otherwise sometimes add a quick joke.
+        const style = insulted
+          ? "clapback"
+          : config.fun?.banter && BANTER_REGEX.test(cleaned)
+          ? "banter"
+          : Math.random() < (config.fun?.jokeChance ?? 0)
+          ? "joke"
+          : undefined;
+        let aiReply = await generateReply(message.channel.id, cleaned, message.author.id, style, {
+          typoTease: !insulted && Math.random() < (config.fun?.typoTeaseChance ?? 0),
+          noHistory: insulted, // keep earlier chat out of the scolding
+        });
+        // If the AI refused or gave a weak non-answer to an insult, use a ready-made angry line
+        if (insulted && /\b(i'?m sorry,? but|i can'?t help|i cannot help|can'?t assist|can'?t comply|as an ai)\b/i.test(aiReply)) {
+          aiReply = clapbackLine(displayName);
+        }
         await message.reply(aiReply);
+
+        // Angry reaction GIF after a clapback
+        if (insulted && Math.random() < (config.fun?.clapbackGifChance ?? 0)) {
+          const angryQueries = ["anime angry pout", "angry stomp reaction", "mad anime reaction"];
+          const gifUrl = await searchGif(angryQueries[Math.floor(Math.random() * angryQueries.length)]);
+          if (gifUrl) await message.channel.send(gifUrl);
+        }
 
         // Small random chance to follow up with a vibe GIF, just to keep
         // normal conversation feeling lively (separate from the explicit
@@ -406,7 +533,9 @@ client.on("messageCreate", async (message) => {
       } catch (aiErr) {
         console.error("AI reply failed:", aiErr);
         await message.reply(
-          "I glitched out trying to think of an answer 😅 try asking again in a sec."
+          insulted
+            ? clapbackLine(displayName) // still clap back even if the AI is down
+            : "I glitched out trying to think of an answer 😅 try asking again in a sec."
         );
       }
     }
