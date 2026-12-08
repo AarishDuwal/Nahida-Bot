@@ -23,12 +23,20 @@ module.exports = {
     windowMs: 60000,   // how far back to look (60s)
     maxMessages: 5,    // more than this many messages inside the window = teased
     maxRepeats: 3,     // same message this many times in a row = teased
-    exemptOwner: false, // true = never tease the owner (false lets you test it)
+    exemptOwner: true, // true = never tease the owner (set false only to test it on yourself)
     gifChance: 0.3,    // 30% chance of a follow-up reaction GIF
     reactChance: 0.4,  // 40% chance of an emoji reaction on their message (needs Add Reactions permission)
     typingDelay: true, // show "typing..." for a few seconds before teasing (from level 1)
     aiChance: 0.7,     // chance the tease is written by the AI so it matches what they said
     aiMaxLevel: 2,     // only use the AI for the first few levels (saves your free AI quota)
+  },
+
+  // Memory (see memory.js)
+  memory: {
+    enabled: true,
+    maxMessages: 40, // messages remembered per person per channel (20 back-and-forths)
+    maxNotes: 30,    // things a person can ask Nahida to remember about them
+    keepDays: 30,    // forget conversations that are untouched for this long
   },
 
   // Fun extras (see banter.js)

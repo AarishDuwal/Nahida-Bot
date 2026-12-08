@@ -7,6 +7,7 @@ const { Client, GatewayIntentBits, Partials, ActivityType } = require("discord.j
 const config = require("./config");
 const qaPairs = require("./responses");
 const { generateReply } = require("./ai");
+const memory = require("./memory");
 const { searchGif } = require("./gifs");
 const { checkAnnoyance } = require("./annoy");
 const {
@@ -337,6 +338,48 @@ client.on("messageCreate", async (message) => {
       })
       .trim();
 
+    // Remember every exchange (what they said + what Nahida replied) so she can
+    // refer back to it later. This wraps message.reply, so it covers ALL kinds of
+    // replies: Q&A, AI, teases, comebacks... (see memory.js). Set message._noMemory
+    // = true before replying to keep a particular exchange out of memory.
+    const displayNameForMemory = message.member?.displayName || message.author.username;
+    const rawReply = message.reply.bind(message);
+    message.reply = async (payload) => {
+      const sent = await rawReply(payload);
+      const text = typeof payload === "string" ? payload : payload?.content;
+      if (!message._memorySaved && !message._noMemory && text && !/^https?:\/\//i.test(text)) {
+        message._memorySaved = true;
+        memory.record(message.channel.id, message.author.id, cleaned, text);
+      }
+      return sent;
+    };
+
+    // Memory commands: "remember that...", "my name is...", "forget...", "what do you remember"
+    const wakeEscaped = config.wakeWord.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const withoutWakeWord = cleaned.replace(
+      new RegExp(`^\\s*(?:(?:hi|hello|hey|yo|ok|so)[,\\s]+)?${wakeEscaped}\\b[,!:\\s]*`, "i"),
+      ""
+    );
+    const memoryReply = memory.handleCommand(
+      message.author.id,
+      displayNameForMemory,
+      withoutWakeWord,
+      isVerifiedOwnerMsg
+    );
+    if (memoryReply) {
+      message._noMemory = true; // the command itself isn't chat history
+      await message.reply(memoryReply);
+      return;
+    }
+
+    // Someone claiming to be the owner/creator (or saying someone else is)?
+    // The owner is verified by Discord account ID only, so shut it down.
+    if (!isVerifiedOwnerMsg && memory.looksLikeOwnerClaim(withoutWakeWord)) {
+      message._noMemory = true;
+      await message.reply(memory.ownerClaimReply());
+      return;
+    }
+
     // 0. Annoyance check: if someone is spamming or repeating the same
     // message, tease them instead of answering (see annoy.js, config.rageBait)
     const annoyed = checkAnnoyance(
@@ -364,7 +407,7 @@ client.on("messageCreate", async (message) => {
             cleaned,
             message.author.id,
             "tease",
-            { situation: annoyed.situation }
+            { situation: annoyed.situation, userName: displayNameForMemory }
           );
         } catch (e) {
           console.error("Tease AI failed, using ready-made line:", e.message);
@@ -478,16 +521,27 @@ client.on("messageCreate", async (message) => {
       const displayName = message.member?.displayName || message.author.username;
       const scoldOn = !!config.fun?.clapback;
       const isSlur = scoldOn && SLUR_REGEX.test(cleaned);
+      // The owner is never scolded or roasted (see OWNER SHIELD in ai.js)
       const isIdentityInsult =
-        scoldOn && !isSlur && !mentionsOthers && IDENTITY_INSULT_REGEX.test(cleaned);
+        scoldOn && !isSlur && !isVerifiedOwnerMsg && !mentionsOthers && IDENTITY_INSULT_REGEX.test(cleaned);
       const insulted =
-        scoldOn && !isSlur && !isIdentityInsult && !mentionsOthers && INSULT_REGEX.test(cleaned);
+        scoldOn &&
+        !isSlur &&
+        !isIdentityInsult &&
+        !isVerifiedOwnerMsg &&
+        !mentionsOthers &&
+        INSULT_REGEX.test(cleaned);
 
       // Hateful slur, or an identity used as an insult: scold with a ready-made
       // line and skip the AI entirely (so the word is never echoed, the AI can't
       // answer "I can't help with that", and nothing is saved to chat history).
       if (isSlur || isIdentityInsult) {
-        await message.reply(scoldLine(isSlur ? "slur" : "identity", displayName));
+        message._noMemory = true; // don't store hateful messages
+        await message.reply(
+          isSlur && isVerifiedOwnerMsg
+            ? `I won't repeat that word, ${config.ownerName}, not even as a test 🌿`
+            : scoldLine(isSlur ? "slur" : "identity", displayName)
+        );
         return;
       }
 
@@ -497,7 +551,7 @@ client.on("messageCreate", async (message) => {
         // Otherwise sometimes add a quick joke.
         const style = insulted
           ? "clapback"
-          : config.fun?.banter && BANTER_REGEX.test(cleaned)
+          : config.fun?.banter && !isVerifiedOwnerMsg && BANTER_REGEX.test(cleaned)
           ? "banter"
           : Math.random() < (config.fun?.jokeChance ?? 0)
           ? "joke"
@@ -505,6 +559,7 @@ client.on("messageCreate", async (message) => {
         let aiReply = await generateReply(message.channel.id, cleaned, message.author.id, style, {
           typoTease: !insulted && Math.random() < (config.fun?.typoTeaseChance ?? 0),
           noHistory: insulted, // keep earlier chat out of the scolding
+          userName: displayName,
         });
         // If the AI refused or gave a weak non-answer to an insult, use a ready-made angry line
         if (insulted && /\b(i'?m sorry,? but|i can'?t help|i cannot help|can'?t assist|can'?t comply|as an ai)\b/i.test(aiReply)) {
