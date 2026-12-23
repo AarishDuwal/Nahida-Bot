@@ -31,6 +31,18 @@ module.exports = {
     aiMaxLevel: 2,     // only use the AI for the first few levels (saves your free AI quota)
   },
 
+  // Genshin Impact knowledge (see genshin.js)
+  genshin: {
+    enabled: true,
+    wiki: true,         // also look things up on the Genshin Impact Wiki (needs internet access)
+    wikiPages: 3,       // wiki pages read per question
+    wikiChars: 2400,    // max characters used from each page
+    timeoutMs: 6000,    // give up on a single wiki request after this long
+    totalTimeoutMs: 9000, // give up on the whole lookup after this long
+    cacheMinutes: 360,  // remember wiki pages for 6 hours
+    stickyMinutes: 10,  // follow-up questions stay on the Genshin topic this long
+  },
+
   // Memory (see memory.js)
   memory: {
     enabled: true,
